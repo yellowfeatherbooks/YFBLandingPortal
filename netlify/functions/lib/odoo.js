@@ -23,7 +23,7 @@
 
 const crypto = require('crypto');
 
-const ODOO_URL  = process.env.ODOO_URL;
+const ODOO_URL  = (process.env.ODOO_URL || '').trim().replace(/\/+$/, '') || undefined;
 const ODOO_DB   = process.env.ODOO_DB;
 const ODOO_USER = process.env.ODOO_USERNAME;
 const ODOO_PW   = process.env.ODOO_PASSWORD || process.env.ODOO_API_KEY;
@@ -56,11 +56,23 @@ const _cache = {};   // warm-lambda cache for ids that don't change
 async function jsonrpc(service, method, args) {
   const res = await fetch(`${ODOO_URL}/jsonrpc`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': '1' },
     body: JSON.stringify({ jsonrpc: '2.0', method: 'call', id: Date.now(),
       params: { service, method, args } })
   });
-  if (!res.ok) throw new Error(`Odoo HTTP ${res.status} on ${service}.${method}`);
+  if (!res.ok) {
+    // Surface the tunnel's own error (e.g. ERR_NGROK_3200 = endpoint offline) so
+    // "HTTP 404" isn't a dead end.
+    let hint = '';
+    try {
+      const body = await res.text();
+      const ng = body.match(/ERR_NGROK_\d+/);
+      if (ng) hint = ` [${ng[0]}]`;
+      else if (/odoo/i.test(body)) hint = ' [reached Odoo, but /jsonrpc not found - check ODOO_URL has no extra path]';
+    } catch (_) {}
+    let host = ODOO_URL; try { host = new URL(ODOO_URL).host; } catch (_) {}
+    throw new Error(`Odoo HTTP ${res.status} on ${service}.${method} via ${host}${hint}`);
+  }
   const data = await res.json();
   if (data.error) {
     const e = data.error.data || data.error;
@@ -507,7 +519,7 @@ async function getInvoicePdfBase64(invoiceId) {
   if (!isConfigured()) throw new Error('Odoo is not configured (ODOO_URL/DB/USERNAME/PASSWORD)');
   const auth = await fetch(`${ODOO_URL}/web/session/authenticate`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': '1' },
     body: JSON.stringify({ jsonrpc: '2.0', params: { db: ODOO_DB, login: ODOO_USER, password: ODOO_PW } })
   });
   const cookie = (auth.headers.get('set-cookie') || '').split(';')[0];

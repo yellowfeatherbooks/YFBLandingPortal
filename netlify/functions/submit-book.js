@@ -6,7 +6,7 @@ const SHOPIFY_TOKEN    = process.env.SHOPIFY_ADMIN_TOKEN;
 const API_VERSION      = '2025-04';
 const GQL_URL          = `https://${SHOPIFY_DOMAIN}/admin/api/${API_VERSION}/graphql.json`;
 
-// n8n may return numeric ID "123" or full GID "gid://shopify/Product/123"
+// The product ID may be a numeric ID "123" or full GID "gid://shopify/Product/123"
 // Always normalise to GID for GraphQL, and numeric string for REST.
 function toGid(rawId) {
   if (!rawId) return null;
@@ -36,6 +36,8 @@ async function setProductDraft(productGid) {
   return json;
 }
 
+const { submitBookToShopify } = require('./lib/book-submission');
+
 exports.handler = async function (event) {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: 'Method Not Allowed' };
@@ -46,19 +48,9 @@ exports.handler = async function (event) {
     return { statusCode: 400, body: JSON.stringify({ success: false, error: 'All fields are required' }) };
   }
 
-  const webhookUrl = process.env.N8N_SUBMIT_BOOK_URL;
-  if (!webhookUrl) {
-    return { statusCode: 503, body: JSON.stringify({ success: false, error: 'Submission not configured' }) };
-  }
-
   try {
-    // Step 1 — Send to n8n to create Shopify product
-    const n8nRes = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, name, book, author, publisher, genre, shopifyTags: shopifyTags || [], description, mrp, barcode, phone, cover })
-    });
-    const data = await n8nRes.json();
+    // Step 1 — Create the Shopify product (+ submitter / store emails)
+    const data = await submitBookToShopify({ email, name, book, author, publisher, genre, shopifyTags: shopifyTags || [], description, mrp, barcode, phone, cover });
 
     if (!data.success && data.status !== 'success') {
       return { statusCode: 200, body: JSON.stringify(data) };

@@ -7008,7 +7008,7 @@
         </div>
         <div style="font-size:0.78rem;color:var(--muted);margin-bottom:1rem;background:rgba(255,184,0,0.08);border:1px solid rgba(255,184,0,0.2);border-radius:8px;padding:0.65rem 1rem;">
           ⚡ Shows Club Members &amp; Authors who added books to cart but haven't checked out in the last 72 hours.
-          The n8n workflow auto-reminds after 1 hour — this panel lets you remind manually anytime.
+          The scheduled abandoned-cart job auto-reminds after 1 hour — this panel lets you remind manually anytime.
         </div>
         <div id="admin-ac-stats" class="admin-stats"></div>
         <div id="admin-ac-body"></div>
@@ -7794,7 +7794,7 @@
           <label style="font-size:0.7rem;font-weight:600;color:var(--muted);display:block;margin-bottom:0.25rem;">📱 WhatsApp Number</label>
           <input id="reminder-phone" type="tel" class="ab-input" placeholder="+91 XXXXX XXXXX" style="width:100%;box-sizing:border-box;" />
         </div>
-        <div style="font-size:0.7rem;color:var(--muted);padding-bottom:0.5rem;white-space:nowrap;">Sent via n8n automation</div>
+        <div style="font-size:0.7rem;color:var(--muted);padding-bottom:0.5rem;white-space:nowrap;">Sent via automation</div>
       </div>
 
       <!-- Channel tabs -->
@@ -9877,7 +9877,7 @@ Questions? We're always here!
             adminEmail: _adminSession.email, adminKey: _adminSession.adminKey,
             to:       _reminderTo,
             toName:   _reminderToName,
-            phone:    (channel === 'email') ? '' : phone,   // skip phone = skip WA in n8n
+            phone:    (channel === 'email') ? '' : phone,   // skip phone = skip WhatsApp
             subject:  (channel === 'wa')    ? '—' : subject,
             bodyText: (channel === 'wa')    ? '—' : bodyText,
             waText,

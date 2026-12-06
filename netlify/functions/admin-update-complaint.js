@@ -5,7 +5,7 @@ const crypto      = require('crypto');
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
 const SERVICE_KEY  = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
-const N8N_COMPLAINT_RESOLVED_URL = process.env.N8N_COMPLAINT_RESOLVED_URL;
+const notify = require('./lib/notify');
 
 const cors = {
   'Access-Control-Allow-Origin':  '*',
@@ -77,12 +77,8 @@ exports.handler = async (event) => {
       return json({ success: false, error: `Supabase update failed: ${err}` });
     }
 
-    if (current.status !== 'resolved' && status === 'resolved' && N8N_COMPLAINT_RESOLVED_URL) {
-      fetch(N8N_COMPLAINT_RESOLVED_URL, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ id, email: current.email, name: current.name, subject: current.subject, resolution })
-      }).catch(e => console.error('n8n complaint-resolved trigger failed:', e.message));
+    if (current.status !== 'resolved' && status === 'resolved') {
+      await notify.complaintResolved({ id, email: current.email, name: current.name, subject: current.subject, resolution });
     }
 
     return json({ success: true, status });

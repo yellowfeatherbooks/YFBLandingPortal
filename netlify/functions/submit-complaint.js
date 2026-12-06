@@ -1,6 +1,6 @@
 const SUPABASE_URL          = process.env.SUPABASE_URL;
 const SERVICE_KEY           = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
-const N8N_COMPLAINT_NEW_URL = process.env.N8N_COMPLAINT_NEW_URL;
+const notify = require('./lib/notify');
 
 const ALLOWED_ORIGINS = [
   'https://yellowfeather.netlify.app',
@@ -70,13 +70,7 @@ exports.handler = async (event) => {
     const rows   = await sbRes.json();
     const ticket = Array.isArray(rows) && rows.length ? rows[0] : null;
 
-    if (N8N_COMPLAINT_NEW_URL) {
-      fetch(N8N_COMPLAINT_NEW_URL, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ id: ticket?.id, name, email, phone, order_number, category: safeCategory, subject, message })
-      }).catch(e => console.error('n8n complaint-new trigger failed:', e.message));
-    }
+    await notify.complaintNew({ id: ticket?.id, name, email, phone, order_number, category: safeCategory, subject, message });
 
     return {
       statusCode: 200,

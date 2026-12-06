@@ -1,7 +1,7 @@
 // Self-service password reset for STAFF (admins + sales_team).
 // POST { email }
 // Finds the email in `admins` first, then `sales_team`; stores a reset token and
-// emails a reset link via the existing n8n forgot-password workflow.
+// emails a reset link via lib/notify.js (forgotPassword).
 // Always returns success (no account enumeration). Reset link points back to the
 // same host that served the request → works on prod and on preview aliases.
 //
@@ -11,7 +11,7 @@
 const crypto       = require('crypto');
 const SUPABASE_URL  = process.env.SUPABASE_URL;
 const SUPABASE_KEY  = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
-const N8N_FORGOT_URL = process.env.N8N_FORGOT_URL;
+const notify = require('./lib/notify');
 
 const cors = {
   'Access-Control-Allow-Origin':  '*',
@@ -70,13 +70,7 @@ exports.handler = async (event) => {
     const base     = process.env.PORTAL_BASE_URL || (host ? `https://${host}` : 'https://yellowfeather.netlify.app');
     const resetLink = `${base}/#staff-reset?token=${token}`;
 
-    if (N8N_FORGOT_URL) {
-      await fetch(N8N_FORGOT_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: normEmail, name: staff.name || 'Team', reset_link: resetLink })
-      });
-    }
+    await notify.forgotPassword({ email: normEmail, name: staff.name || 'Team', reset_link: resetLink });
 
     return json({ success: true });
   } catch (e) {

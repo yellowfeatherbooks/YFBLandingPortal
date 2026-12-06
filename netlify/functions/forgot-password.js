@@ -2,6 +2,8 @@ const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
 const crypto = require('crypto');
 
+const notify = require('./lib/notify');
+
 exports.handler = async function (event) {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: 'Method Not Allowed' };
@@ -41,15 +43,8 @@ exports.handler = async function (event) {
       }
     );
 
-    // Send reset email via n8n
-    const webhookUrl = process.env.N8N_FORGOT_URL;
-    if (webhookUrl) {
-      await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, reset_link: resetLink })
-      });
-    }
+    // Send reset email
+    await notify.forgotPassword({ email, reset_link: resetLink });
 
     return { statusCode: 200, body: JSON.stringify({ success: true }) };
   } catch (e) {

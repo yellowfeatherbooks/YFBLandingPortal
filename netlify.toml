@@ -22,3 +22,10 @@
   from = "/member"
   to   = "/#member"
   status = 302
+
+# ── Scheduled jobs (replaced n8n schedule triggers) ─────────────────────────
+[functions."abandoned-cart-recovery"]
+  schedule = "*/30 * * * *"   # every 30 minutes
+
+[functions."low-stock-report"]
+  schedule = "30 2 * * *"     # 02:30 UTC = 08:00 IST daily

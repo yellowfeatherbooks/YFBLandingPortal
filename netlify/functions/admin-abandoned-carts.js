@@ -8,7 +8,7 @@ const SUPABASE_KEY    = process.env.SUPABASE_KEY;
 const SHOPIFY_DOMAIN  = process.env.SHOPIFY_DOMAIN || 'zgqk4e-1m.myshopify.com';
 const SHOPIFY_TOKEN   = process.env.SHOPIFY_ADMIN_TOKEN;
 const API_VERSION     = '2024-01';
-const N8N_REMINDER_URL = process.env.N8N_REMINDER_URL;
+const notify           = require('./lib/notify');
 const WA_PHONE_ID     = process.env.WA_PHONE_NUMBER_ID || '1178132198705778';
 const WA_TOKEN        = process.env.WA_TOKEN;
 
@@ -103,19 +103,17 @@ exports.handler = async (event) => {
     const bookList  = (items || []).slice(0, 3).join(', ') + ((items||[]).length > 3 ? ` and ${items.length - 3} more` : '');
     const results   = { email: false, whatsapp: false };
 
-    // Send email via n8n reminder workflow
-    if (email && N8N_REMINDER_URL) {
+    // Send email (reminder template)
+    if (email) {
       try {
         const bodyText = `Hello ${firstName},\n\nYou left some wonderful books in your cart at Yellow Feather Books!\n\n📚 ${bookList}\n\nTotal: ₹${total?.toFixed(2) || ''}\n\nYour cart is saved — complete your purchase here:\n${cartUrl}\n\nNeed help? Contact us at https://wa.me/919400448000\n\nRegards\nTeam Yellow Feather Books`;
-        await fetch(N8N_REMINDER_URL, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            to: email, toName: name,
-            subject: `You left ${items?.[0] || 'books'} in your cart — Yellow Feather Books`,
-            bodyText, type: 'cart_reminder'
-          })
+        const r = await notify.reminder({
+          to: email, toName: name,
+          subject: `You left ${items?.[0] || 'books'} in your cart — Yellow Feather Books`,
+          bodyText, type: 'cart_reminder'
         });
-        results.email = true;
+        results.email = r.success;
+        if (!r.success) results.emailError = r.error;
       } catch(e) { results.emailError = e.message; }
     }
 

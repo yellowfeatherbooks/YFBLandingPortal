@@ -4,7 +4,7 @@
 const crypto      = require('crypto');
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
-const N8N_OTP_URL  = process.env.N8N_OTP_URL; // dedicated OTP email workflow
+const notify       = require('./lib/notify'); // OTP email (Gmail SMTP)
 
 const cors = {
   'Access-Control-Allow-Origin':  '*',
@@ -107,25 +107,16 @@ exports.handler = async (event) => {
   });
 
   // Send via WhatsApp template
-  // Send OTP via email using existing n8n reminder workflow
+  // Send OTP via email
   console.log('Sending OTP to email:', email);
   const name      = user.name || email.split('@')[0];
   const firstName = name.split(' ')[0];
   const bodyText  = `Hello ${firstName},\n\nYour Yellow Feather Books login verification code is:\n\n${otp}\n\nThis code expires in 5 minutes. Do not share it with anyone.\n\nIf you did not request this, please ignore this email.\n\nRegards\nTeam Yellow Feather Books`;
 
-  if (!N8N_OTP_URL) {
-    console.error('N8N_OTP_URL not set');
-    return json({ success: false, error: 'Email service not configured. Please contact support.' });
-  }
-
   console.log('Sending OTP email to:', email);
-  const n8nRes = await fetch(N8N_OTP_URL, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ to: email, toName: name, otp })
-  });
-  if (!n8nRes.ok) {
-    console.error('n8n OTP email failed:', n8nRes.status);
+  const mailRes = await notify.otp({ to: email, toName: name, otp });
+  if (!mailRes.success) {
+    console.error('OTP email failed:', mailRes.error);
     return json({ success: false, error: 'Failed to send OTP email. Please try again.' });
   }
 

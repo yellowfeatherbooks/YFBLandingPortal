@@ -226,6 +226,8 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 };
 
+const notify = require('./lib/notify');
+
 exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: corsHeaders, body: '' };
 
@@ -356,15 +358,8 @@ exports.handler = async (event) => {
     // Grant free club membership if this is an author's first subscription
     await grantAuthorClubMembership(email, name);
 
-    // Trigger n8n invoice + notification (fire and forget)
-    const n8nUrl = process.env.N8N_NEW_SUB_NOTIFY_URL;
-    if (n8nUrl) {
-      fetch(n8nUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, name: name || email.split('@')[0], plan_name, amount: amount || 0, subscription_id, payment_id: payment_id || '' })
-      }).catch(e => console.error('n8n new-sub notify failed:', e.message));
-    }
+    // Confirmation email + internal notification
+    await notify.newSubscription({ email, name: name || email.split('@')[0], plan_name, amount: amount || 0, subscription_id, payment_id: payment_id || '' });
 
     return {
       statusCode: 200,

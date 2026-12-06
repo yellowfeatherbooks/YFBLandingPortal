@@ -1,7 +1,7 @@
 const SUPABASE_URL        = process.env.SUPABASE_URL;
 const SUPABASE_KEY        = process.env.SUPABASE_KEY;
 const SERVICE_KEY         = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
-const N8N_SIGNED_COPY_URL = process.env.N8N_SIGNED_COPY_URL;
+const notify              = require('./lib/notify');
 
 const cors = {
   'Access-Control-Allow-Origin':  '*',
@@ -35,14 +35,8 @@ exports.handler = async (event) => {
     });
     if (!sbRes.ok) console.error('Supabase signed-copy insert failed:', sbRes.status, await sbRes.text());
 
-    // 2 — Notify via n8n
-    if (N8N_SIGNED_COPY_URL) {
-      await fetch(N8N_SIGNED_COPY_URL, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ member_email, member_name, book_title, author_name, notes })
-      });
-    }
+    // 2 — Notify the store team
+    await notify.signedCopy({ member_email, member_name, book_title, author_name, notes });
 
     return {
       statusCode: 200,

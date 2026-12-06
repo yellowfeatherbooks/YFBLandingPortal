@@ -1,0 +1,9 @@
+{
+  "name": "yfb-landing-portal",
+  "private": true,
+  "description": "Yellow Feather Books portal — Netlify functions",
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "nodemailer": "^6.9.16"
+  }
+}

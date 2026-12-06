@@ -10,6 +10,8 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 };
 
+const notify = require('./lib/notify');
+
 exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: corsHeaders, body: '' };
 
@@ -53,25 +55,14 @@ exports.handler = async (event) => {
       }
     );
 
-    // Trigger n8n top-up invoice workflow
-    const n8nUrl = process.env.N8N_TOPUP_INVOICE_URL;
-    if (n8nUrl) {
-      try {
-        await fetch(n8nUrl, {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify({
-            email,
-            slots:              Number(slots),
-            razorpay_order_id,
-            razorpay_payment_id,
-            extra_quota:        current + Number(slots)
-          })
-        });
-      } catch (n8nErr) {
-        console.error('n8n topup invoice webhook failed:', n8nErr.message);
-      }
-    }
+    // Email the top-up receipt + internal notification
+    await notify.topupInvoice({
+      email,
+      slots:       Number(slots),
+      razorpay_order_id,
+      razorpay_payment_id,
+      extra_quota: current + Number(slots)
+    });
 
     return {
       statusCode: 200,

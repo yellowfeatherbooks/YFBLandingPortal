@@ -123,6 +123,8 @@ async function storefrontLogin(email, password) {
   } catch { return null; }
 }
 
+const notify = require('./lib/notify');
+
 exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: cors, body: '' };
   if (event.httpMethod !== 'POST')    return { statusCode: 405, headers: cors, body: 'Method Not Allowed' };
@@ -244,7 +246,7 @@ exports.handler = async (event) => {
 
     // 6 — Raise the GST tax invoice in Odoo FIRST (membership is a taxable
     // service, SAC 999590, 18% GST inclusive), then fetch its official PDF so the
-    // n8n mailer can attach the real GST invoice instead of generating its own.
+    // mailer can attach the real GST invoice instead of generating its own.
     // Best-effort + idempotent by payment id; env-gated (skips when ODOO_* unset);
     // never fails the membership.
     let odooInvoiceNumber = null, odooInvoicePdfBase64 = null;
@@ -266,27 +268,20 @@ exports.handler = async (event) => {
         try {
           odooInvoicePdfBase64 = await odoo.getInvoicePdfBase64(inv.invoiceId);
         } catch (pdfErr) {
-          console.error('Odoo invoice PDF fetch failed (n8n falls back to its own):', pdfErr.message);
+          console.error('Odoo invoice PDF fetch failed (mailer falls back to the HTML invoice):', pdfErr.message);
         }
       } catch (e) {
         console.error('Odoo club invoice failed (non-fatal):', e.message);
       }
     }
 
-    // 7 — Trigger the n8n mailer (fire and forget). When the Odoo GST invoice +
-    // PDF are present, n8n should email THAT instead of generating its own; when
-    // they're null (Odoo unavailable), n8n falls back to its current behaviour.
-    const n8nUrl = process.env.N8N_BOOK_CLUB_INVOICE_URL || 'https://yellowfeather.app.n8n.cloud/webhook/yfb-book-club-invoice';
-    fetch(n8nUrl, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({
-        email, name, phone: phone || null, razorpay_payment_id, razorpay_order_id,
-        odoo_invoice_number:     odooInvoiceNumber,
-        odoo_invoice_pdf_base64: odooInvoicePdfBase64
-      })
-    }).then(r => console.log('n8n invoice webhook status:', r.status))
-      .catch(e => console.error('n8n invoice webhook failed:', e.message));
+    // 7 — Email the invoice (Odoo GST PDF when available, else the generated HTML
+    // invoice), the welcome email, the internal notification and the WhatsApp welcome.
+    await notify.bookClubInvoice({
+      email, name, phone: phone || null, razorpay_payment_id, razorpay_order_id,
+      odoo_invoice_number:     odooInvoiceNumber,
+      odoo_invoice_pdf_base64: odooInvoicePdfBase64
+    });
 
     return {
       statusCode: 200,

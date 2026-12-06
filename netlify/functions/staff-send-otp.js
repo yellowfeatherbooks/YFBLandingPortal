@@ -1,13 +1,13 @@
 // Send an email OTP for STAFF login (admins + sales_team).
 // POST { email }
 // Reuses the otp_sessions table with a namespaced session key ("staff:<email>")
-// so it never collides with reader/member OTPs, and the existing n8n OTP email
-// workflow (N8N_OTP_URL).
+// so it never collides with reader/member OTPs, and the shared OTP email
+// template (lib/notify.js).
 
 const crypto       = require('crypto');
 const SUPABASE_URL  = process.env.SUPABASE_URL;
 const SUPABASE_KEY  = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
-const N8N_OTP_URL   = process.env.N8N_OTP_URL;
+const notify        = require('./lib/notify');
 
 const cors = {
   'Access-Control-Allow-Origin':  '*',
@@ -77,15 +77,9 @@ exports.handler = async (event) => {
     body: JSON.stringify({ phone: sessionKey, otp_hash: otpHash, expires_at: expiresAt })
   });
 
-  if (!N8N_OTP_URL) return json({ success: false, error: 'Email service not configured.' });
-
   const name = staff.name || normEmail.split('@')[0];
-  const n8nRes = await fetch(N8N_OTP_URL, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ to: normEmail, toName: name, otp })
-  });
-  if (!n8nRes.ok) return json({ success: false, error: 'Failed to send OTP email. Please try again.' });
+  const mailRes = await notify.otp({ to: normEmail, toName: name, otp });
+  if (!mailRes.success) return json({ success: false, error: 'Failed to send OTP email. Please try again.' });
 
   return json({ success: true, message: `OTP sent to ${normEmail} — valid for 5 minutes.` });
 };

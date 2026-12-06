@@ -335,35 +335,19 @@ async function submitBook(body, salesEmail) {
     return json({ success: false, error: 'All required fields must be filled' }, 400);
   }
 
-  const webhookUrl = process.env.N8N_SUBMIT_BOOK_URL;
-  if (!webhookUrl) return json({ success: false, error: 'N8N_SUBMIT_BOOK_URL not configured in Netlify env vars' }, 503);
-
-  // Step 1 — Create draft product via n8n
-  let n8nRes, data;
-  try {
-    n8nRes = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: salesEmail, name: 'Sales Team',
-        book, author, publisher, genre,
-        shopifyTags: shopifyTags || [],
-        description, mrp, salePrice: salePrice || null,
-        barcode, phone, cover
-      })
-    });
-    const text = await n8nRes.text();
-    try { data = JSON.parse(text); } catch(e) {
-      return json({ success: false, error: `n8n returned non-JSON (status ${n8nRes.status}): ${text.slice(0, 200)}` });
-    }
-  } catch(e) {
-    return json({ success: false, error: `n8n webhook call failed: ${e.message}` });
-  }
+  // Step 1 — Create the draft product in Shopify (+ submitter / store emails)
+  const data = await submitBookToShopify({
+    email: salesEmail, name: 'Sales Team',
+    book, author, publisher, genre,
+    shopifyTags: shopifyTags || [],
+    description, mrp, salePrice: salePrice || null,
+    barcode, phone, cover
+  });
   if (!data.success && data.status !== 'success') return json(data);
 
   const rawId     = data.shopifyId || data.shopify_Id || null;
   const shopifyId = rawId;
-  // Normalise to GID — n8n may return numeric ID or full GID
+  // Normalise to GID — may be a numeric ID or full GID
   const productGid = rawId
     ? (String(rawId).startsWith('gid://') ? String(rawId) : `gid://shopify/Product/${rawId}`)
     : null;
@@ -443,6 +427,8 @@ async function submitBook(body, salesEmail) {
 }
 
 // ── Main handler ─────────────────────────────────────────────────────────────
+
+const { submitBookToShopify } = require('./lib/book-submission');
 
 exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: cors, body: '' };

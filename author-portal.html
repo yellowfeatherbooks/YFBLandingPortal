@@ -3197,7 +3197,7 @@
       } catch(e) {
         btn.innerHTML = orig;
         btn.disabled = false;
-        window.open(N8N_FORM_URL, '_blank');
+        showSubmitForm(); // quota check failed — let them try the form anyway
       }
     }
 

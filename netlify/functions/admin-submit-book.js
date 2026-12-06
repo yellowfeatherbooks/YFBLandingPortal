@@ -114,10 +114,10 @@ async function setupVariantDefaults(shopifyProductId) {
   }
 }
 
-// Attach the cover image directly via REST — n8n's product-creation step receives
+// Attach the cover image directly via REST — the product-creation step receives
 // `cover` too, but doesn't reliably attach it (confirmed: a book published through
 // this form ended up with zero Shopify images despite a cover being uploaded). This
-// mirrors admin-attach-cover.js's already-proven path instead of trusting n8n with it.
+// mirrors admin-attach-cover.js's already-proven path instead of relying on product creation for it.
 // Shopify's REST image.attachment wants RAW base64 — strip any "data:...;base64," prefix.
 async function attachCoverImage(shopifyProductId, cover) {
   if (!cover) return;
@@ -203,18 +203,41 @@ async function addProductToGenreCollection(productGid, genre) {
   }
 }
 
-// Find the "Print Books" taxonomy category GID
+// Shopify's standardized global taxonomy — same ID on every store, verified live
+// against this store's existing correctly-categorized products (Storefront API
+// `product(handle).category`). Hardcoded instead of a live taxonomy search: the
+// search-by-name approach previously used here could silently return no match
+// (no error, category just never gets set — same silent-failure shape as the
+// cover-image bug, see feedback-add-book-cover-never-attached).
+const PRINT_BOOKS_CATEGORY_GID = 'gid://shopify/TaxonomyCategory/me-1-3';
 async function getPrintBooksCategoryGid() {
-  const data = await shopifyGql(`{
-    taxonomy { categories(search: "Print Books", first: 5) {
-      edges { node { id name fullName } }
-    }}
-  }`);
-  const edges = data?.data?.taxonomy?.categories?.edges || [];
-  const match = edges.find(e =>
-    e.node.name === 'Print Books' || e.node.fullName?.includes('Print Books')
-  );
-  return match?.node?.id || null;
+  return PRINT_BOOKS_CATEGORY_GID;
+}
+
+// Creating/updating a product does NOT publish it to any sales channel. The
+// Storefront API (mobile app + website search) only returns products published
+// to "Online Store" — confirmed missing for books added here (e.g. "Control Z"),
+// which is why they existed in Shopify but were invisible in the app until
+// manually added to the sales channel. Publish it ourselves right after creation.
+async function publishToOnlineStore(productGid) {
+  try {
+    const pubRes = await shopifyGql(`{ publications(first: 10) { nodes { id name } } }`);
+    const onlineStore = (pubRes?.data?.publications?.nodes || []).find(p => p.name === 'Online Store');
+    if (!onlineStore) {
+      console.warn('publishToOnlineStore: "Online Store" publication not found', JSON.stringify(pubRes));
+      return;
+    }
+    const res = await shopifyGql(`
+      mutation publishablePublish($id: ID!, $input: [PublicationInput!]!) {
+        publishablePublish(id: $id, input: $input) {
+          userErrors { field message }
+        }
+      }`, { id: productGid, input: [{ publicationId: onlineStore.id }] });
+    const errors = res?.data?.publishablePublish?.userErrors || [];
+    if (errors.length) console.warn('publishToOnlineStore userErrors:', JSON.stringify(errors));
+  } catch (e) {
+    console.warn('publishToOnlineStore error (non-fatal):', e.message);
+  }
 }
 
 // After a book is confirmed and published to Shopify, feed its (now admin-reviewed)
@@ -261,6 +284,8 @@ async function upsertGlobalCatalog({ title, author, publisher, genre, descriptio
   }
 }
 
+const { submitBookToShopify } = require('./lib/book-submission');
+
 exports.handler = async function (event) {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: cors, body: '' };
   if (event.httpMethod !== 'POST')    return json({ success: false, error: 'Method Not Allowed' }, 405);
@@ -282,26 +307,15 @@ exports.handler = async function (event) {
     return json({ success: false, error: 'All required fields must be filled' }, 400);
   }
 
-  const webhookUrl = process.env.N8N_SUBMIT_BOOK_URL;
-  if (!webhookUrl) {
-    return json({ success: false, error: 'Submission webhook not configured' }, 503);
-  }
-
   try {
-    // Step 1 — Create product via n8n
-    const n8nRes = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: adminEmail, name: 'Admin',
-        book, author, publisher, genre,
-        shopifyTags: shopifyTags || [],
-        description, mrp, salePrice: salePrice || null,
-        barcode, phone, cover,
-        activate: true
-      })
+    // Step 1 — Create product in Shopify (+ submitter / store emails)
+    const data = await submitBookToShopify({
+      email: adminEmail, name: 'Admin',
+      book, author, publisher, genre,
+      shopifyTags: shopifyTags || [],
+      description, mrp, salePrice: salePrice || null,
+      barcode, phone, cover
     });
-    const data = await n8nRes.json();
     if (!data.success && data.status !== 'success') return json(data);
 
     const shopifyId = data.shopifyId || data.shopify_Id || null;
@@ -361,6 +375,9 @@ exports.handler = async function (event) {
 
       // 2g — Attach the cover image ourselves (see attachCoverImage for why)
       await attachCoverImage(shopifyId, cover);
+
+      // 2h — Publish to Online Store so the app/site can actually find it
+      await publishToOnlineStore(productGid);
     }
 
     // Step 3 — Save to Supabase as 'listed'

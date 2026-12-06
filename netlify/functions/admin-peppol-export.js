@@ -16,8 +16,8 @@
 //   action 'pdf'      { invoiceId }        -> { pdfBase64, filename }
 //   action 'email'    { invoiceId, toEmail? }
 //                                          -> { to } — sends the PDF via the
-//                                             N8N_INVOICE_EMAIL_URL webhook (see
-//                                             n8n-invoice-email-workflow.json)
+//                                             lib/notify.js invoiceEmail() (Gmail
+//                                             SMTP, Odoo PDF attached)
 
 const crypto    = require('crypto');
 const odoo      = require('./lib/odoo');
@@ -47,6 +47,8 @@ async function verifyAdmin(email, adminKey) {
   if (!Array.isArray(rows) || !rows.length) return false;
   return crypto.createHash('sha256').update(email + ':' + rows[0].password_hash).digest('hex') === adminKey;
 }
+
+const notify = require('./lib/notify');
 
 exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: cors, body: '' };
@@ -138,22 +140,12 @@ exports.handler = async (event) => {
       if (!toEmail) return json({ success: false, error: 'No email on file for this customer — enter one to send to' });
       if (!EMAIL_RE.test(toEmail)) return json({ success: false, error: `"${toEmail}" doesn't look like a valid email address` });
 
-      const webhookUrl = process.env.N8N_INVOICE_EMAIL_URL;
-      if (!webhookUrl) return json({ success: false, error: 'N8N_INVOICE_EMAIL_URL not configured — import n8n-invoice-email-workflow.json and set the env var' }, 503);
-
       const pdfBase64 = await odoo.getInvoicePdfBase64(invoiceId);
-      const n8nRes = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          to: toEmail, toName, invoiceNumber: inv.name,
-          pdfBase64, filename: `${inv.name.replace(/[\/\\]/g, '-')}.pdf`,
-        })
+      const mailRes = await notify.invoiceEmail({
+        to: toEmail, toName, invoiceNumber: inv.name,
+        pdfBase64, filename: `${inv.name.replace(/[\/\\]/g, '-')}.pdf`,
       });
-      if (!n8nRes.ok) {
-        const errText = await n8nRes.text().catch(() => '');
-        return json({ success: false, error: `n8n returned ${n8nRes.status}: ${errText}` });
-      }
+      if (!mailRes.success) return json({ success: false, error: `Email failed: ${mailRes.error}` });
       return json({ success: true, to: toEmail });
     }
 

@@ -715,8 +715,10 @@ async function createMbbSaleOrder(order, opts = {}) {
                + `it already has a payment (${wrongInv.payment_state}) — fix this one by hand in Odoo` };
       }
       if (wrongInv.state === 'posted') await execKw('account.move', 'button_draft', [[wrongInv.id]]);
-      // name '/' clears the old INV/1970/... number so Odoo re-numbers it for the new date.
-      await execKw('account.move', 'write', [[wrongInv.id], { invoice_date: order.date, date: order.date, name: '/' }]);
+      // Clear the old INV/1970/... number first (own write), then re-date; posting
+      // assigns a fresh number for the new date.
+      await execKw('account.move', 'write', [[wrongInv.id], { name: '/' }]);
+      await execKw('account.move', 'write', [[wrongInv.id], { invoice_date: order.date, date: order.date }]);
       await execKw('account.move', 'action_post', [[wrongInv.id]]);
       try { await execKw('sale.order', 'write', [[existing.id], { date_order: `${order.date} 00:00:00` }]); }
       catch (e) { console.error(`mbb sale ${invoiceNo}: SO date not updated:`, e.message); }
@@ -992,9 +994,11 @@ async function createMbbPurchaseOrder(p, opts = {}) {
                + `it already has a payment (${existingBill.payment_state}) — fix this one by hand in Odoo` };
       }
       if (existingBill.state === 'posted') await execKw('account.move', 'button_draft', [[existingBill.id]]);
-      // name '/' clears the old BILL/1970/... number: Odoo refuses a date that doesn't
-      // match the entry's sequence, and assigns a fresh number for the new date on post.
-      const fix = { invoice_date: billDate, date: billDate, name: '/' };
+      // Clear the old BILL/1970/... number FIRST, in its own write: Odoo checks the new
+      // date against the entry's number, so a combined write still trips over the old
+      // one. With name '/', posting assigns a fresh number for the new date.
+      await execKw('account.move', 'write', [[existingBill.id], { name: '/' }]);
+      const fix = { invoice_date: billDate, date: billDate };
       if (wrongVendor) fix.partner_id = await ensureVendorByName(p.vendor);
       await execKw('account.move', 'write', [[existingBill.id], fix]);
       const po = await findOne('purchase.order', [['partner_ref', '=', ref], ['state', '!=', 'cancel']], ['id']);

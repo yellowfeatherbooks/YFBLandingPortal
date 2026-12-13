@@ -659,9 +659,10 @@ async function confirmAndInvoiceSalesOrder(soId, order, invoiceNo) {
   const soInv = await findOne('sale.order', [['id', '=', soId]], ['invoice_ids', 'name', 'amount_total']);
   const invIds = soInv.invoice_ids || [];
   let invoiceNumber = null, paymentState = null;
-  const orderDate = order.date || new Date().toISOString().slice(0, 10);
+  const orderDate = order.date;   // validated in createMbbSaleOrder -- never "today"
   if (invIds.length) {
-    await execKw('account.move', 'write', [invIds, { invoice_date: orderDate }]);
+    // Accounting date too, so the sale lands in the invoice's month, not the sync day's.
+    await execKw('account.move', 'write', [invIds, { invoice_date: orderDate, date: orderDate }]);
     await execKw('account.move', 'action_post', [invIds]);
     const moneyIn = Number(order.moneyIn) || 0;
     if (moneyIn > 0) {
@@ -679,11 +680,15 @@ async function createMbbSaleOrder(order, opts = {}) {
   const invoiceNo = order.invoiceNo;
   if (!invoiceNo) throw new Error('invoiceNo is required');
   const ref = `mbb:${invoiceNo}`;
+  // The invoice's own date drives the P&L month. Never fall back to "today" or accept
+  // the prep script's old 1970-01-01 placeholder (used when the daybook had no row).
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(order.date || '')) || order.date < '2020-01-01')
+    throw new Error(`Sale ${invoiceNo} has no valid invoice date ("${order.date || ''}") — re-run mbb_sync_prep.py and upload the new payload`);
   // Dedupe against BOTH this tool's ref and the one-off June bootstrap replay
   // ('sales:<invoiceNo>'), so re-syncing an overlapping range never duplicates.
   const existing = await findOne('sale.order',
     [['client_order_ref', 'in', [ref, `sales:${invoiceNo}`]]],
-    ['id', 'name', 'amount_total', 'state', 'client_order_ref']);
+    ['id', 'name', 'amount_total', 'state', 'client_order_ref', 'invoice_ids']);
   if (existing) {
     // A prior sync run can be interrupted after creating the SO but before it
     // was confirmed/invoiced (e.g. a Netlify timeout) -- Odoo then leaves it as
@@ -695,6 +700,34 @@ async function createMbbSaleOrder(order, opts = {}) {
     if (existing.state === 'draft') {
       const r = await confirmAndInvoiceSalesOrder(existing.id, order, invoiceNo);
       return { invoiceNo, status: 'ok', recoveredStuckDraft: true, unresolved: [], ...r };
+    }
+    // Self-repair: a sale synced from a bad payload (1970 date) has its invoice in the
+    // wrong month. If it's still unpaid, reset it, re-date it, re-post it and record
+    // the Money-In the old payload was missing.
+    const wrongInv = (existing.invoice_ids || []).length ? await findOne('account.move',
+      [['id', 'in', existing.invoice_ids], ['move_type', '=', 'out_invoice'], ['state', '=', 'posted'],
+       ['invoice_date', '!=', order.date]],
+      ['id', 'name', 'invoice_date', 'date', 'payment_state']) : null;
+    if (wrongInv && existing.state !== 'cancel') {
+      if (wrongInv.payment_state !== 'not_paid') {
+        return { invoiceNo, status: 'fail', number: existing.name,
+          error: `Invoice ${wrongInv.name} is dated ${wrongInv.invoice_date} but the sale date is ${order.date}; `
+               + `it already has a payment (${wrongInv.payment_state}) — fix this one by hand in Odoo` };
+      }
+      await execKw('account.move', 'button_draft', [[wrongInv.id]]);
+      await execKw('account.move', 'write', [[wrongInv.id], { invoice_date: order.date, date: order.date }]);
+      await execKw('account.move', 'action_post', [[wrongInv.id]]);
+      try { await execKw('sale.order', 'write', [[existing.id], { date_order: `${order.date} 00:00:00` }]); }
+      catch (e) { console.error(`mbb sale ${invoiceNo}: SO date not updated:`, e.message); }
+      const moneyIn = Number(order.moneyIn) || 0;
+      if (moneyIn > 0) {
+        try { await registerPaymentAmount(wrongInv.id, moneyIn, order.date, MBB_PAY_JOURNAL); }
+        catch (e) { console.error(`mbb payment ${invoiceNo}:`, e.message); }
+      }
+      const inv = await findOne('account.move', [['id', '=', wrongInv.id]], ['payment_state']);
+      return { invoiceNo, status: 'ok', repaired: true, from: wrongInv.invoice_date, to: order.date,
+        number: existing.name, invoiceNumber: wrongInv.name, total: existing.amount_total,
+        paymentState: inv && inv.payment_state };
     }
     // Incoming MyBillBook total for this invoice (grand total incl. delivery/discount).
     const incoming = round2(Number(order.dayTotal) || (order.lines || []).reduce((s, l) => s + (Number(l.total) || 0), 0)
@@ -762,7 +795,7 @@ async function createMbbSaleOrder(order, opts = {}) {
   const partnerId = await ensurePartnerByName(order.customer || 'Walk-in Customer',
     `MyBillBook sync ${invoiceNo}`);
   if (order.address) await setPartnerAddress(partnerId, order.address);
-  const orderDate = (order.date || new Date().toISOString().slice(0, 10));
+  const orderDate = order.date;
 
   const soId = await execKw('sale.order', 'create', [{
     partner_id: partnerId, client_order_ref: ref,

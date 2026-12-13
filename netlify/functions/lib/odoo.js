@@ -710,9 +710,9 @@ async function createMbbSaleOrder(order, opts = {}) {
       ['id', 'name', 'invoice_date', 'date', 'payment_state', 'state']) : null;
     if (wrongInv && existing.state !== 'cancel') {
       if (wrongInv.payment_state !== 'not_paid') {
-        return { invoiceNo, status: 'fail', number: existing.name,
-          error: `Invoice ${wrongInv.name} is dated ${wrongInv.invoice_date} but the sale date is ${order.date}; `
-               + `it already has a payment (${wrongInv.payment_state}) — fix this one by hand in Odoo` };
+        const why = await releasePlaceholderPayments(wrongInv.id);
+        if (why) return { invoiceNo, status: 'fail', number: existing.name,
+          error: `Invoice ${wrongInv.name} is dated ${wrongInv.invoice_date} but the sale date is ${order.date}; ${why}` };
       }
       if (wrongInv.state === 'posted') await execKw('account.move', 'button_draft', [[wrongInv.id]]);
       let invId = wrongInv.id, rebuilt = false;
@@ -872,6 +872,38 @@ async function purchaseTaxIdByName(name) {
   return (_cache[k] = t.id);
 }
 
+// Payments reconciled with a bill/invoice: [{ id, date, state }]. Walks the
+// payable/receivable lines' partial reconciles to the counterpart payment lines.
+async function linkedPayments(moveId) {
+  const lines = await execKw('account.move.line', 'search_read',
+    [[['move_id', '=', moveId], ['account_type', 'in', ['liability_payable', 'asset_receivable']]]],
+    { fields: ['matched_debit_ids', 'matched_credit_ids'] });
+  const partialIds = lines.flatMap(l => (l.matched_debit_ids || []).concat(l.matched_credit_ids || []));
+  if (!partialIds.length) return [];
+  const partials = await execKw('account.partial.reconcile', 'read', [partialIds], { fields: ['debit_move_id', 'credit_move_id'] });
+  const lineIds = [...new Set(partials.flatMap(pr => [pr.debit_move_id && pr.debit_move_id[0], pr.credit_move_id && pr.credit_move_id[0]]).filter(Boolean))];
+  const pls = await execKw('account.move.line', 'read', [lineIds], { fields: ['move_id', 'payment_id'] });
+  const payIds = [...new Set(pls.filter(l => l.payment_id && l.move_id[0] !== moveId).map(l => l.payment_id[0]))];
+  if (!payIds.length) return [];
+  return execKw('account.payment', 'read', [payIds], { fields: ['id', 'date', 'state'] });
+}
+
+// A bill/invoice synced from the old 1970 placeholder may carry a payment the sync
+// itself registered, also dated 1970. Cancel those (the caller re-registers the
+// payload's amount on the real date). Returns null when done, or an error message
+// when a payment looks real (dated 2020+, i.e. entered by hand) and must not be touched.
+async function releasePlaceholderPayments(moveId) {
+  const pays = await linkedPayments(moveId);
+  const real = pays.filter(p => p.state !== 'cancel' && String(p.date || '') >= '2020-01-01');
+  if (real.length) return `it has a payment dated ${real.map(p => p.date).join(', ')} that wasn't made by the 1970 sync — fix this one by hand in Odoo`;
+  for (const p of pays) {
+    if (p.state === 'cancel') continue;
+    await execKw('account.payment', 'action_draft', [[p.id]]);   // also unreconciles
+    await execKw('account.payment', 'action_cancel', [[p.id]]);
+  }
+  return null;
+}
+
 // Find a vendor (res.partner) by name; create as a supplier company if absent.
 async function ensureVendorByName(name) {
   const clean = (name || 'Unknown Vendor').trim().replace(/\s+/g, ' ');
@@ -1009,9 +1041,9 @@ async function createMbbPurchaseOrder(p, opts = {}) {
     let voided = false;
     if (wrongDate || wrongVendor) {
       if (existingBill.payment_state !== 'not_paid') {
-        return { billNo, status: 'fail', number: existingBill.name,
-          error: `Bill is dated ${existingBill.invoice_date} (ledger ${existingBill.date}) but the purchase date is ${billDate}; `
-               + `it already has a payment (${existingBill.payment_state}) — fix this one by hand in Odoo` };
+        const why = await releasePlaceholderPayments(existingBill.id);
+        if (why) return { billNo, status: 'fail', number: existingBill.name,
+          error: `Bill is dated ${existingBill.invoice_date} but the purchase date is ${billDate}; ${why}` };
       }
       if (existingBill.state === 'posted') await execKw('account.move', 'button_draft', [[existingBill.id]]);
       const po = await findOne('purchase.order', [['partner_ref', '=', ref], ['state', '!=', 'cancel']], ['id']);

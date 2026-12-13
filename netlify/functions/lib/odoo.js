@@ -705,17 +705,18 @@ async function createMbbSaleOrder(order, opts = {}) {
     // wrong month. If it's still unpaid, reset it, re-date it, re-post it and record
     // the Money-In the old payload was missing.
     const wrongInv = (existing.invoice_ids || []).length ? await findOne('account.move',
-      [['id', 'in', existing.invoice_ids], ['move_type', '=', 'out_invoice'], ['state', '=', 'posted'],
+      [['id', 'in', existing.invoice_ids], ['move_type', '=', 'out_invoice'], ['state', 'in', ['posted', 'draft']],
        ['invoice_date', '!=', order.date]],
-      ['id', 'name', 'invoice_date', 'date', 'payment_state']) : null;
+      ['id', 'name', 'invoice_date', 'date', 'payment_state', 'state']) : null;
     if (wrongInv && existing.state !== 'cancel') {
       if (wrongInv.payment_state !== 'not_paid') {
         return { invoiceNo, status: 'fail', number: existing.name,
           error: `Invoice ${wrongInv.name} is dated ${wrongInv.invoice_date} but the sale date is ${order.date}; `
                + `it already has a payment (${wrongInv.payment_state}) — fix this one by hand in Odoo` };
       }
-      await execKw('account.move', 'button_draft', [[wrongInv.id]]);
-      await execKw('account.move', 'write', [[wrongInv.id], { invoice_date: order.date, date: order.date }]);
+      if (wrongInv.state === 'posted') await execKw('account.move', 'button_draft', [[wrongInv.id]]);
+      // name '/' clears the old INV/1970/... number so Odoo re-numbers it for the new date.
+      await execKw('account.move', 'write', [[wrongInv.id], { invoice_date: order.date, date: order.date, name: '/' }]);
       await execKw('account.move', 'action_post', [[wrongInv.id]]);
       try { await execKw('sale.order', 'write', [[existing.id], { date_order: `${order.date} 00:00:00` }]); }
       catch (e) { console.error(`mbb sale ${invoiceNo}: SO date not updated:`, e.message); }
@@ -991,7 +992,9 @@ async function createMbbPurchaseOrder(p, opts = {}) {
                + `it already has a payment (${existingBill.payment_state}) — fix this one by hand in Odoo` };
       }
       if (existingBill.state === 'posted') await execKw('account.move', 'button_draft', [[existingBill.id]]);
-      const fix = { invoice_date: billDate, date: billDate };
+      // name '/' clears the old BILL/1970/... number: Odoo refuses a date that doesn't
+      // match the entry's sequence, and assigns a fresh number for the new date on post.
+      const fix = { invoice_date: billDate, date: billDate, name: '/' };
       if (wrongVendor) fix.partner_id = await ensureVendorByName(p.vendor);
       await execKw('account.move', 'write', [[existingBill.id], fix]);
       const po = await findOne('purchase.order', [['partner_ref', '=', ref], ['state', '!=', 'cancel']], ['id']);

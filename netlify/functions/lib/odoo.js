@@ -819,9 +819,16 @@ async function purchaseTaxIdByName(name) {
 
 // Find a vendor (res.partner) by name; create as a supplier company if absent.
 async function ensureVendorByName(name) {
-  const clean = (name || 'Unknown Vendor').trim();
+  const clean = (name || 'Unknown Vendor').trim().replace(/\s+/g, ' ');
   const found = await findOne('res.partner', [['name', '=', clean]], ['id']);
   if (found) return found.id;
+  // Daybook names can carry stray double spaces ("KZero  Publications") while the
+  // PDF has single ones -- match ignoring whitespace/case so we don't fork a vendor.
+  const key = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const near = await execKw('res.partner', 'search_read',
+    [[['name', '=ilike', clean.split(' ').join('%')]]], { fields: ['id', 'name'], limit: 20 });
+  const hit = near.find(r => key(r.name) === key(clean));
+  if (hit) return hit.id;
   return execKw('res.partner', 'create', [{
     name: clean, supplier_rank: 1, company_type: 'company',
     country_id: await indiaId()
@@ -844,7 +851,14 @@ async function createMbbPurchaseOrder(p, opts = {}) {
   const billNo = p.billNo;
   if (!billNo) throw new Error('billNo is required');
   const ref = `mbbpo:${billNo}`;
-  const billDate = (p.date || new Date().toISOString().slice(0, 10));
+  // The bill's own purchase date drives the P&L month. Never fall back to "today"
+  // (or accept the prep script's old 1970-01-01 placeholder): Odoo would then book
+  // the purchase in the month it was SYNCED, not the month it was bought.
+  const billDate = String(p.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(billDate) || billDate < '2020-01-01')
+    throw new Error(`Purchase ${billNo} has no valid purchase date ("${p.date || ''}") — re-run mbb_sync_prep.py and upload the new payload`);
+  if (!String(p.vendor || '').trim())
+    throw new Error(`Purchase ${billNo} has no vendor — re-run mbb_sync_prep.py and upload the new payload`);
   const moneyOut = Number(p.moneyOut) || 0;
 
   const taxId = await purchaseTaxIdByName(TAX_EXEMPT);
@@ -872,7 +886,9 @@ async function createMbbPurchaseOrder(p, opts = {}) {
   async function finish(billId, poId, extra) {
     const cur = await findOne('account.move', [['id', '=', billId]], ['state', 'payment_state']);
     if (cur.state === 'draft') {
-      const vals = { invoice_date: billDate, ref };
+      // Set the accounting date too: P&L expenses are read by ledger `date`, and a
+      // bill created from a PO otherwise keeps the date it was created (sync day).
+      const vals = { invoice_date: billDate, date: billDate, ref };
       if (adj.length) {
         const have = await execKw('account.move.line', 'search_read',
           [[['move_id', '=', billId], ['product_id', 'in', adj.map(a => a.prodId)]]], { fields: ['product_id'] });
@@ -925,8 +941,37 @@ async function createMbbPurchaseOrder(p, opts = {}) {
   // strand those forever, so finish them instead.
   const existingBill = await findOne('account.move',
     [['move_type', '=', 'in_invoice'], ['ref', '=', ref], ['state', '!=', 'cancel']],
-    ['id', 'name', 'amount_total', 'state', 'payment_state']);
+    ['id', 'name', 'amount_total', 'state', 'payment_state', 'invoice_date', 'date', 'partner_id']);
   if (existingBill) {
+    // Self-repair: a bill synced from a bad payload (1970 date / blank vendor) sits in
+    // the wrong P&L month under "Unknown Vendor". If the payload now has the real
+    // date/vendor, reset it to draft, correct it, and let finish() re-post + pay.
+    const curVendor = (existingBill.partner_id && existingBill.partner_id[1]) || '';
+    // Trigger on the bill date only: a correctly-dated bill whose ledger date Odoo
+    // pushed past a lock date is left alone (re-posting it would just fail again).
+    const wrongDate = existingBill.invoice_date !== billDate;
+    const wrongVendor = curVendor === 'Unknown Vendor';
+    if (wrongDate || wrongVendor) {
+      if (existingBill.payment_state !== 'not_paid') {
+        return { billNo, status: 'fail', number: existingBill.name,
+          error: `Bill is dated ${existingBill.invoice_date} (ledger ${existingBill.date}) but the purchase date is ${billDate}; `
+               + `it already has a payment (${existingBill.payment_state}) — fix this one by hand in Odoo` };
+      }
+      if (existingBill.state === 'posted') await execKw('account.move', 'button_draft', [[existingBill.id]]);
+      const fix = { invoice_date: billDate, date: billDate };
+      if (wrongVendor) fix.partner_id = await ensureVendorByName(p.vendor);
+      await execKw('account.move', 'write', [[existingBill.id], fix]);
+      const po = await findOne('purchase.order', [['partner_ref', '=', ref], ['state', '!=', 'cancel']], ['id']);
+      if (po) {   // keep the PO consistent too (best effort: some fields lock after confirm)
+        try {
+          await execKw('purchase.order', 'write', [[po.id], Object.assign({ date_order: `${billDate} 00:00:00` },
+            wrongVendor ? { partner_id: fix.partner_id } : {})]);
+        } catch (e) { console.error(`mbb purchase ${billNo}: PO date/vendor not updated:`, e.message); }
+      }
+      return finish(existingBill.id, po ? po.id : null, {
+        repaired: true, from: existingBill.invoice_date, to: billDate,
+        vendorFixed: wrongVendor ? p.vendor : undefined });
+    }
     const complete = existingBill.state === 'posted' && !(moneyOut > 0 && existingBill.payment_state === 'not_paid');
     if (complete) return { billNo, status: 'skip', number: existingBill.name, total: existingBill.amount_total };
     return finish(existingBill.id, null, { resumed: true });

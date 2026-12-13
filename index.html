@@ -14102,6 +14102,13 @@ Questions? We're always here!
           const p = JSON.parse(rd.result);
           const orders = p.orders || [];
           if (!orders.length) throw new Error('payload has no orders[]');
+          if (p.type === 'purchase') {
+            // Old prep output used 1970-01-01 / blank vendor when the daybook had no row;
+            // Odoo then booked those purchases in the sync month. Refuse such payloads.
+            const bad = orders.filter(o => !/^\d{4}-\d{2}-\d{2}$/.test(o.date || '') || o.date < '2020-01-01' || !String(o.vendor || '').trim());
+            if (bad.length) throw new Error(bad.length + ' bill(s) have no real purchase date/vendor (e.g. #' + bad[0].billNo + ' dated ' + (bad[0].date || '—')
+              + '). Re-run mbb_sync_prep.py (it now reads them from the PDFs) and upload the new payload.');
+          }
           _osyncPayload = p;
           const isE       = (p.type === 'expense');
           const isP       = (p.type === 'purchase');
@@ -14240,6 +14247,7 @@ Questions? We're always here!
         ptext.textContent = 'Snapshot applied to ' + sapplied + ' products. ';
       }
       const ok = all.filter(x => x.status === 'ok').length;
+      const repaired = all.filter(x => x.repaired);
       const skip = all.filter(x => x.status === 'skip').length;
       const edits = all.filter(x => x.status === 'edited');
       const fails = all.filter(x => x.status === 'fail');
@@ -14248,6 +14256,10 @@ Questions? We're always here!
             + (edits.length ? ' · <span style="color:#c084fc">✏️ ' + edits.length + ' edited (reversed + rebuilt)</span>' : '')
             + ' · <span style="color:#f87171">' + fails.length + ' failed</span>'
             + (createdN ? ' · <span style="color:#60a5fa">' + createdN + ' new books created</span>' : '') + '</div>';
+      if (repaired.length) {
+        h += '<div style="margin-bottom:0.5rem;color:#60a5fa">📅 ' + repaired.length + ' bill(s) re-dated to their real purchase date: '
+           + repaired.map(x => '#' + x.billNo + ' ' + (x.from || '?') + ' → ' + x.to + (x.vendorFixed ? ' (' + x.vendorFixed + ')' : '')).join(', ') + '</div>';
+      }
       if (edits.length) {
         h += '<table style="width:100%;border-collapse:collapse;margin-bottom:0.5rem;"><tr style="text-align:left;color:var(--muted)"><th>Invoice</th><th>Old → New</th></tr>';
         edits.forEach(x => { const e = x.edit || {}; h += '<tr><td style="padding:2px 10px 2px 0">' + (x.invoiceNo || '') + '</td><td style="color:#c084fc">₹' + Math.round(e.from||0).toLocaleString('en-IN') + ' → ₹' + Math.round(e.to||x.total||0).toLocaleString('en-IN') + '</td></tr>'; });

@@ -675,6 +675,18 @@ async function confirmAndInvoiceSalesOrder(soId, order, invoiceNo) {
   return { saleOrderId: soId, number: soInv.name, total: soInv.amount_total, invoiceNumber, paymentState };
 }
 
+// Book lookup for a sale line: SKU, then exact title, then the canonical SKU derived
+// from the title (normalises case / spacing / punctuation, e.g. "90's Kid").
+async function findSaleProduct(l) {
+  const sku = (l.sku || '').trim();
+  let prod = null;
+  if (sku && sku.toLowerCase() !== 'default title')
+    prod = await findOne('product.product', [['default_code', '=', sku]], ['id']);
+  if (!prod && l.title) prod = await findOne('product.product', [['name', '=', l.title]], ['id']);
+  if (!prod && l.title) prod = await findOne('product.product', [['default_code', '=', canonicalSku(l.title)]], ['id']);
+  return prod;
+}
+
 async function createMbbSaleOrder(order, opts = {}) {
   if (!isConfigured()) throw new Error('Odoo is not configured (ODOO_URL/DB/USERNAME/PASSWORD)');
   const invoiceNo = order.invoiceNo;
@@ -752,6 +764,16 @@ async function createMbbSaleOrder(order, opts = {}) {
       return { invoiceNo, status: 'skip', number: existing.name, total: existing.amount_total,
         ...(changed ? { changed: true, odooTotal: existing.amount_total, mbbTotal: incoming } : {}) };
     }
+    // Don't reverse a sale we can't rebuild in full: books missing from Odoo would be
+    // dropped again, the rebuilt total would still differ, and every re-run would
+    // reverse it once more. Flag it instead; add the books, then re-run.
+    const missing = [];
+    for (const l of (order.lines || [])) if (!(await findSaleProduct(l))) missing.push(l.title || l.sku || '?');
+    if (missing.length) {
+      return { invoiceNo, status: 'fail', number: existing.name,
+        error: `Odoo has ₹${round2(existing.amount_total)}, MyBillBook ₹${incoming}, but ${missing.length} book(s) aren't in Odoo: `
+             + `${missing.join(', ')} — add them to Odoo, then re-run with "Reconcile edited invoices" on` };
+    }
     // EDIT (books added/removed in MyBillBook after the original sync): unwind the
     // old Odoo sale (credit note + stock return + refund) and retire its ref, then
     // STOP. The caller re-sends this invoice as a normal sync (its ref is now
@@ -772,18 +794,7 @@ async function createMbbSaleOrder(order, opts = {}) {
   const unresolved = [];
   for (const l of (order.lines || [])) {
     const sku = (l.sku || '').trim();
-    let prod = null;
-    if (sku && sku.toLowerCase() !== 'default title') {
-      prod = await findOne('product.product', [['default_code', '=', sku]], ['id']);
-    }
-    if (!prod && l.title) prod = await findOne('product.product', [['name', '=', l.title]], ['id']);
-    // Fallback: match on the canonical SKU derived from the title. This normalises
-    // case / spacing / punctuation (incl. straight-vs-curly apostrophes, e.g.
-    // "90's Kid"), catching books the exact-name match misses.
-    if (!prod && l.title) {
-      const cs = canonicalSku(l.title);
-      prod = await findOne('product.product', [['default_code', '=', cs]], ['id']);
-    }
+    const prod = await findSaleProduct(l);
     if (!prod) { unresolved.push(l.title || sku); continue; }
     const qty = Number(l.qty) > 0 ? Number(l.qty) : 1;
     const total = Number(l.total) || 0;

@@ -715,21 +715,40 @@ async function createMbbSaleOrder(order, opts = {}) {
                + `it already has a payment (${wrongInv.payment_state}) — fix this one by hand in Odoo` };
       }
       if (wrongInv.state === 'posted') await execKw('account.move', 'button_draft', [[wrongInv.id]]);
-      // Clear the old INV/1970/... number first (own write), then re-date; posting
-      // assigns a fresh number for the new date.
-      await execKw('account.move', 'write', [[wrongInv.id], { name: '/' }]);
-      await execKw('account.move', 'write', [[wrongInv.id], { invoice_date: order.date, date: order.date }]);
-      await execKw('account.move', 'action_post', [[wrongInv.id]]);
+      let invId = wrongInv.id, rebuilt = false;
+      try {
+        // Clear the old INV/1970/... number first (own write), then re-date; posting
+        // assigns a fresh number for the new date.
+        await execKw('account.move', 'write', [[invId], { name: '/' }]);
+        await execKw('account.move', 'write', [[invId], { invoice_date: order.date, date: order.date }]);
+      } catch (e) {
+        if (!/sequence/i.test(e.message)) throw e;
+        // Odoo won't re-date a numbered entry: cancel it and invoice the SO afresh
+        // (cancelled invoices don't count as invoiced, so the wizard re-bills all lines;
+        // the delivery is already done, so stock is untouched).
+        await execKw('account.move', 'button_cancel', [[invId]]);
+        const ctx = { context: { active_model: 'sale.order', active_ids: [existing.id] } };
+        const wiz = await execKw('sale.advance.payment.inv', 'create', [{ advance_payment_method: 'delivered' }], ctx);
+        await execKw('sale.advance.payment.inv', 'create_invoices', [[wiz]], ctx);
+        const soNow = await findOne('sale.order', [['id', '=', existing.id]], ['invoice_ids']);
+        const newIds = (soNow.invoice_ids || []).filter(id => !existing.invoice_ids.includes(id));
+        const fresh = newIds.length ? await findOne('account.move',
+          [['id', 'in', newIds], ['move_type', '=', 'out_invoice'], ['state', '=', 'draft']], ['id']) : null;
+        if (!fresh) throw new Error(`Re-invoicing ${invoiceNo} failed after cancelling the 1970 invoice — re-run Sync`);
+        invId = fresh.id; rebuilt = true;
+        await execKw('account.move', 'write', [[invId], { invoice_date: order.date, date: order.date }]);
+      }
+      await execKw('account.move', 'action_post', [[invId]]);
       try { await execKw('sale.order', 'write', [[existing.id], { date_order: `${order.date} 00:00:00` }]); }
       catch (e) { console.error(`mbb sale ${invoiceNo}: SO date not updated:`, e.message); }
       const moneyIn = Number(order.moneyIn) || 0;
       if (moneyIn > 0) {
-        try { await registerPaymentAmount(wrongInv.id, moneyIn, order.date, MBB_PAY_JOURNAL); }
+        try { await registerPaymentAmount(invId, moneyIn, order.date, MBB_PAY_JOURNAL); }
         catch (e) { console.error(`mbb payment ${invoiceNo}:`, e.message); }
       }
-      const inv = await findOne('account.move', [['id', '=', wrongInv.id]], ['payment_state']);
-      return { invoiceNo, status: 'ok', repaired: true, from: wrongInv.invoice_date, to: order.date,
-        number: existing.name, invoiceNumber: wrongInv.name, total: existing.amount_total,
+      const inv = await findOne('account.move', [['id', '=', invId]], ['name', 'payment_state']);
+      return { invoiceNo, status: 'ok', repaired: true, rebuilt, from: wrongInv.invoice_date, to: order.date,
+        number: existing.name, invoiceNumber: inv && inv.name, total: existing.amount_total,
         paymentState: inv && inv.payment_state };
     }
     // Incoming MyBillBook total for this invoice (grand total incl. delivery/discount).
@@ -987,6 +1006,7 @@ async function createMbbPurchaseOrder(p, opts = {}) {
     // pushed past a lock date is left alone (re-posting it would just fail again).
     const wrongDate = existingBill.invoice_date !== billDate;
     const wrongVendor = curVendor === 'Unknown Vendor';
+    let voided = false;
     if (wrongDate || wrongVendor) {
       if (existingBill.payment_state !== 'not_paid') {
         return { billNo, status: 'fail', number: existingBill.name,
@@ -994,33 +1014,52 @@ async function createMbbPurchaseOrder(p, opts = {}) {
                + `it already has a payment (${existingBill.payment_state}) — fix this one by hand in Odoo` };
       }
       if (existingBill.state === 'posted') await execKw('account.move', 'button_draft', [[existingBill.id]]);
-      // Clear the old BILL/1970/... number FIRST, in its own write: Odoo checks the new
-      // date against the entry's number, so a combined write still trips over the old
-      // one. With name '/', posting assigns a fresh number for the new date.
-      await execKw('account.move', 'write', [[existingBill.id], { name: '/' }]);
-      const fix = { invoice_date: billDate, date: billDate };
-      if (wrongVendor) fix.partner_id = await ensureVendorByName(p.vendor);
-      await execKw('account.move', 'write', [[existingBill.id], fix]);
       const po = await findOne('purchase.order', [['partner_ref', '=', ref], ['state', '!=', 'cancel']], ['id']);
-      if (po) {   // keep the PO consistent too (best effort: some fields lock after confirm)
-        try {
-          await execKw('purchase.order', 'write', [[po.id], Object.assign({ date_order: `${billDate} 00:00:00` },
-            wrongVendor ? { partner_id: fix.partner_id } : {})]);
-        } catch (e) { console.error(`mbb purchase ${billNo}: PO date/vendor not updated:`, e.message); }
+      try {
+        // Clear the old BILL/1970/... number FIRST, in its own write: Odoo checks the new
+        // date against the entry's number, so a combined write still trips over the old
+        // one. With name '/', posting assigns a fresh number for the new date.
+        await execKw('account.move', 'write', [[existingBill.id], { name: '/' }]);
+        const fix = { invoice_date: billDate, date: billDate };
+        if (wrongVendor) fix.partner_id = await ensureVendorByName(p.vendor);
+        await execKw('account.move', 'write', [[existingBill.id], fix]);
+        if (po) {   // keep the PO consistent too (best effort: some fields lock after confirm)
+          try {
+            await execKw('purchase.order', 'write', [[po.id], Object.assign({ date_order: `${billDate} 00:00:00` },
+              wrongVendor ? { partner_id: fix.partner_id } : {})]);
+          } catch (e) { console.error(`mbb purchase ${billNo}: PO date/vendor not updated:`, e.message); }
+        }
+        return finish(existingBill.id, po ? po.id : null, {
+          repaired: true, from: existingBill.invoice_date, to: billDate,
+          vendorFixed: wrongVendor ? p.vendor : undefined });
+      } catch (e) {
+        if (!/sequence/i.test(e.message)) throw e;
+        // Odoo won't re-date an entry that already carries a number. Cancel the wrong
+        // bill (moving its ref aside) and build a fresh one below: from the PO when
+        // there is one (LIVE mode -- stock already received, nothing re-received), else
+        // as a new direct bill.
+        await execKw('account.move', 'button_cancel', [[existingBill.id]]);
+        await execKw('account.move', 'write', [[existingBill.id], { ref: `${ref}:void-${existingBill.invoice_date}` }]);
+        if (po && wrongVendor) {
+          try { await execKw('purchase.order', 'write', [[po.id], { partner_id: await ensureVendorByName(p.vendor) }]); }
+          catch (e2) { console.error(`mbb purchase ${billNo}: PO vendor not updated:`, e2.message); }
+        }
+        voided = true;
       }
-      return finish(existingBill.id, po ? po.id : null, {
-        repaired: true, from: existingBill.invoice_date, to: billDate,
-        vendorFixed: wrongVendor ? p.vendor : undefined });
     }
-    const complete = existingBill.state === 'posted' && !(moneyOut > 0 && existingBill.payment_state === 'not_paid');
-    if (complete) return { billNo, status: 'skip', number: existingBill.name, total: existingBill.amount_total };
-    return finish(existingBill.id, null, { resumed: true });
+    if (!voided) {
+      const complete = existingBill.state === 'posted' && !(moneyOut > 0 && existingBill.payment_state === 'not_paid');
+      if (complete) return { billNo, status: 'skip', number: existingBill.name, total: existingBill.amount_total };
+      return finish(existingBill.id, null, { resumed: true });
+    }
   }
   const existingPO = await findOne('purchase.order', [['partner_ref', '=', ref], ['state', '!=', 'cancel']], ['id', 'name']);
   if (existingPO) {
     const billId = await advancePO(existingPO.id);
     if (!billId) throw new Error(`Vendor bill not created for purchase ${billNo}`);
-    return finish(billId, existingPO.id, { resumed: true });
+    return finish(billId, existingPO.id, existingBill
+      ? { repaired: true, rebuilt: true, from: existingBill.invoice_date, to: billDate }
+      : { resumed: true });
   }
 
   const vendorId = await ensureVendorByName(p.vendor);

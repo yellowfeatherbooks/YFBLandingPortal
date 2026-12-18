@@ -5,7 +5,12 @@
 // voided.) The member's email is derived from their verified Storefront customer
 // access token, so a member can only ever see their own orders.
 //
-// POST { token }   ->   { orders: [ <storefront-shaped order> ] }
+// Members who signed in with Email OTP have no Shopify token; they send the signed
+// orderToken issued by verify-otp instead (see lib/order-token.js).
+//
+// POST { token } or { orderToken }   ->   { orders: [ <storefront-shaped order> ] }
+
+const { verifyOrderToken } = require('./lib/order-token');
 
 const SHOPIFY_DOMAIN = process.env.SHOPIFY_DOMAIN || 'zgqk4e-1m.myshopify.com';
 const ADMIN_TOKEN    = process.env.SHOPIFY_ADMIN_TOKEN;
@@ -36,17 +41,20 @@ exports.handler = async (event) => {
   if (event.httpMethod !== 'POST')    return json({ orders: [] });
 
   try {
-    const { token } = JSON.parse(event.body || '{}');
-    if (!token) return json({ orders: null, needLogin: true });
+    const { token, orderToken } = JSON.parse(event.body || '{}');
+    if (!token && !orderToken) return json({ orders: null, needLogin: true });
     if (!ADMIN_TOKEN) return json({ orders: null, error: 'admin token not set' });
 
     // 1) Resolve the verified email from the member's storefront access token.
     // A valid token -> { customer: { email } }; an EXPIRED / invalid token ->
     // { customer: null } with NO GraphQL error. Treat that as a dead session so
     // the UI can prompt re-login instead of silently showing "No Orders Yet".
-    const who = await gql(`/api/${API}/graphql.json`, SF_TOKEN, 'X-Shopify-Storefront-Access-Token',
-      `query($t:String!){ customer(customerAccessToken:$t){ email } }`, { t: token });
-    const email = who?.customer?.email;
+    let email = orderToken ? verifyOrderToken(orderToken) : null;
+    if (!email && token) {
+      const who = await gql(`/api/${API}/graphql.json`, SF_TOKEN, 'X-Shopify-Storefront-Access-Token',
+        `query($t:String!){ customer(customerAccessToken:$t){ email } }`, { t: token });
+      email = who?.customer?.email;
+    }
     if (!email) return json({ orders: null, authExpired: true });
 
     // 2) ALL orders for that email via Admin (includes cancelled / refunded / voided)

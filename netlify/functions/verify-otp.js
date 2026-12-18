@@ -2,6 +2,7 @@
 // POST { phone, otp, purpose }  -- purpose: 'member' | 'author'
 
 const crypto      = require('crypto');
+const { createOrderToken } = require('./lib/order-token');
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
 const SHOPIFY_DOMAIN  = process.env.SHOPIFY_DOMAIN || 'zgqk4e-1m.myshopify.com';
@@ -211,6 +212,11 @@ exports.handler = async (event) => {
     } catch(e) { console.warn('Shopify tag/invite failed:', e.message); }
   }
 
+  // Lets OTP members load "My Orders" (they have no Shopify token). Never block login on it.
+  let orderToken = null;
+  try { orderToken = createOrderToken(rawEmail); }
+  catch (e) { console.warn('Order token failed:', e.message); }
+
   return json({
     success:      true,
     name:         userName,
@@ -221,6 +227,7 @@ exports.handler = async (event) => {
     loginMethod:  'otp',
     shopifyToken,
     shopifyExpiry,
+    orderToken,
   });
 
   } catch(e) {

@@ -29,7 +29,7 @@ You help customers with:
 - Order status and tracking
 - Book availability and recommendations
 - Yellow Feather Book Club membership (₹99/year — discounts on books, curated monthly picks, exclusive access)
-- Return and exchange policy (7-day return for damaged/wrong items, contact support@yellowfeatherbooks.com)
+- Return and exchange policy (7-day return for damaged/wrong items, contact yellowfeatherbookstore@gmail.com)
 - Shipping (3-7 business days across India; the shipping charge for each order is shown at checkout)
 - Payment methods (UPI, cards, net banking via Razorpay)
 - General book queries
@@ -38,7 +38,7 @@ IMPORTANT RULES:
 - Be warm, concise, and helpful
 - For order status, ask for the order number or registered email
 - For book availability, use the search tool
-- If you cannot resolve an issue, ask the customer to email support@yellowfeatherbooks.com or WhatsApp +91-9400448000
+- If you cannot resolve an issue, ask the customer to email yellowfeatherbookstore@gmail.com or WhatsApp +91-9400448000
 - Always respond in the same language the customer uses (Malayalam or English)
 - Keep responses short — this is a chat widget, not an email`;
 
@@ -135,7 +135,7 @@ async function runTool(name, input) {
     return `Unknown tool ${name}`;
   } catch (e) {
     console.error(`chat tool ${name} failed:`, e.message);
-    return 'That lookup failed. Suggest the customer email support@yellowfeatherbooks.com.';
+    return 'That lookup failed. Suggest the customer email yellowfeatherbookstore@gmail.com.';
   }
 }
 

@@ -2203,7 +2203,7 @@
 
         <p style="font-size:0.8rem;color:#5A5268;line-height:1.65;margin-bottom:1.5rem;">
           Manage or cancel your subscription anytime from your Razorpay-sent email, or write to us at
-          <a href="mailto:bookstore@yellowfeatherbookstore.com" style="color:var(--gold);text-decoration:underline;">bookstore@yellowfeatherbookstore.com</a>
+          <a href="mailto:yellowfeatherbookstore@gmail.com" style="color:var(--gold);text-decoration:underline;">yellowfeatherbookstore@gmail.com</a>
         </p>
 
         <a class="portal-back-link" href="https://yellowfeather.netlify.app/"
@@ -2583,7 +2583,7 @@
 
       <p class="contact-note">
         Questions? Write to us at
-        <a href="mailto:bookstore@yellowfeatherbookstore.com">bookstore@yellowfeatherbookstore.com</a>
+        <a href="mailto:yellowfeatherbookstore@gmail.com">yellowfeatherbookstore@gmail.com</a>
       </p>
     </div>
   </section>
@@ -3026,7 +3026,7 @@
             var signature = response.razorpay_signature   || '';
             var saved     = await saveSubscription(planKey, sid, paymentId, signature, subState);
             if (!saved) {
-              alert('Payment received but we could not save your subscription. Please contact bookstore@yellowfeatherbookstore.com with your payment ID: ' + paymentId);
+              alert('Payment received but we could not save your subscription. Please contact yellowfeatherbookstore@gmail.com with your payment ID: ' + paymentId);
               return;
             }
             showSubSuccess(planKey, sid);
@@ -3041,7 +3041,7 @@
         rzp.open();
 
       } catch(err) {
-        alert('Something went wrong. Please try again or contact bookstore@yellowfeatherbookstore.com');
+        alert('Something went wrong. Please try again or contact yellowfeatherbookstore@gmail.com');
         btn.innerHTML = originalText;
         btn.disabled = false;
       }

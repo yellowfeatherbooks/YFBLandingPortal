@@ -8742,6 +8742,52 @@
       }
     }
 
+    // ── Shuffled carousels: a different order on every page load ──
+    // Step 1 loads only the IDs (tiny response, up to Shopify's max of 250) so the
+    // WHOLE collection is shuffled, not just the first 16 books. Step 2 loads full
+    // details 16 at a time as the visitor scrolls. Sold-out books go last.
+    async function _storefrontQuery(query, variables) {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Storefront-Access-Token': STOREFRONT_TOKEN
+        },
+        body: JSON.stringify({ query, variables })
+      });
+      const json = await res.json();
+      if (json.errors || !json.data) throw new Error('Shopify API error');
+      return json.data;
+    }
+
+    async function fetchShuffledIds(collectionKey) {
+      const data = await _storefrontQuery(`
+        query CollectionIds($id: ID!) {
+          collection(id: $id) { products(first: 250) { edges { node { id availableForSale } } } }
+        }`, { id: COLLECTIONS[collectionKey] });
+      const nodes = (data.collection?.products?.edges || []).map(e => e.node);
+      const inStock = _shuffleArray(nodes.filter(n => n.availableForSale));
+      const soldOut = _shuffleArray(nodes.filter(n => !n.availableForSale));
+      return [...inStock, ...soldOut].map(n => n.id);
+    }
+
+    async function fetchProductsByIds(ids) {
+      if (!ids.length) return [];
+      const data = await _storefrontQuery(`
+        query ProductsByIds($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on Product {
+              id title handle vendor availableForSale description
+              priceRange { minVariantPrice { amount currencyCode } }
+              compareAtPriceRange { minVariantPrice { amount } }
+              images(first: 1) { edges { node { url altText } } }
+              variants(first: 1) { edges { node { id availableForSale } } }
+            }
+          }
+        }`, { ids });
+      return (data.nodes || []).filter(n => n && n.id);
+    }
+
     // ── Fetch a single product by handle (for shareable #book/<handle> links) ──
     async function fetchProductByHandle(handle) {
       const query = `
@@ -8862,6 +8908,19 @@
       const el = document.getElementById('carousel-' + carouselId);
       const skelHtml = Array(3).fill(`<div class="skeleton"><div class="skeleton-cover"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>`).join('');
       el.insertAdjacentHTML('beforeend', skelHtml);
+      if (s.ids) { // shuffled carousel — take the next 16 from the shuffled list
+        const batch = s.ids.slice(0, 16);
+        let books = [];
+        try {
+          books = await fetchProductsByIds(batch);
+          s.ids = s.ids.slice(16);
+        } catch(e) { console.error('carousel load more failed:', s.key, e.message); }
+        el.querySelectorAll('.skeleton').forEach(sk => sk.remove());
+        s.hasNextPage = s.ids.length > 0;
+        s.loading = false;
+        el.insertAdjacentHTML('beforeend', books.map(p => renderBookCard(p)).join(''));
+        return;
+      }
       const { products, hasNextPage, endCursor } = await fetchCollection(s.key, 16, s.cursor, s.recent);
       el.querySelectorAll('.skeleton').forEach(sk => sk.remove());
       s.cursor = endCursor;
@@ -19087,25 +19146,30 @@ Questions? We're always here!
       // to avoid saturating Shopify rate limits alongside the orders fetch
       const first = carousels.slice(0, 3);
       const rest  = carousels.slice(3);
-      const recentKeys = ['classics']; // newest-added-first; others keep Shopify's curated order
-      await Promise.all(first.map(async (c) => {
+      await Promise.all(first.map(loadCarousel));
+      await Promise.all(rest.map(loadCarousel));
+    }
+
+    async function loadCarousel(c) {
+      // Just Arrived must stay new: only mix the latest 16, never pull older books forward
+      if (c.key !== 'just-arrived') {
         try {
-          const recent = recentKeys.includes(c.key);
-          const { products, hasNextPage, endCursor } = await fetchCollection(c.key, 16, null, recent);
+          const ids      = await fetchShuffledIds(c.key);
+          const products = await fetchProductsByIds(ids.slice(0, 16));
           renderCarousel(c.id, products);
-          _carouselState[c.id] = { key: c.key, cursor: endCursor, hasNextPage, loading: false, recent };
+          const left = ids.slice(16);
+          _carouselState[c.id] = { key: c.key, ids: left, hasNextPage: left.length > 0, loading: false };
           setupCarouselPagination(c.id);
-        } catch(e) { console.error('carousel load failed:', c.key, e.message); }
-      }));
-      await Promise.all(rest.map(async (c) => {
-        try {
-          const recent = recentKeys.includes(c.key);
-          const { products, hasNextPage, endCursor } = await fetchCollection(c.key, 16, null, recent);
-          renderCarousel(c.id, products);
-          _carouselState[c.id] = { key: c.key, cursor: endCursor, hasNextPage, loading: false, recent };
-          setupCarouselPagination(c.id);
-        } catch(e) { console.error('carousel load failed:', c.key, e.message); }
-      }));
+          return;
+        } catch(e) { console.warn('shuffle failed, using normal order:', c.key, e.message); }
+      }
+      try {
+        const recent = c.key === 'classics'; // newest-added-first; others keep Shopify's curated order
+        const { products, hasNextPage, endCursor } = await fetchCollection(c.key, 16, null, recent);
+        renderCarousel(c.id, _shuffleArray(products));
+        _carouselState[c.id] = { key: c.key, cursor: endCursor, hasNextPage, loading: false, recent };
+        setupCarouselPagination(c.id);
+      } catch(e) { console.error('carousel load failed:', c.key, e.message); }
     }
 
     // ── Featured Books (admin-curated, shown on initial page load) ──
@@ -19144,7 +19208,7 @@ Questions? We're always here!
           compareAtPriceRange: { minVariantPrice: { amount: b.comparePrice } },
           variants: { edges: b.variantId ? [{ node: { id: b.variantId } }] : [] }
         }));
-        document.getElementById('featured-books-grid').innerHTML = nodes.map(n => renderBookCard(n)).join('');
+        document.getElementById('featured-books-grid').innerHTML = _shuffleArray(nodes).map(n => renderBookCard(n)).join('');
       } catch(e) {
         console.error('renderFeaturedBooksSection failed:', e.message);
         document.getElementById('featured-books-section').style.display = 'none';
